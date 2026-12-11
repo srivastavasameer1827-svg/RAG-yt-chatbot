@@ -144,16 +144,20 @@ def build_vector_store(video_id, transcript):
 
     return vector_store
 
+def get_api_key():
+    return (
+        st.secrets.get("GOOGLE_API_KEY")
+        or os.getenv("GOOGLE_API_KEY")
+    )
+
 
 @st.cache_resource(show_spinner=False)
 def get_chat_model():
 
-    api_key = os.getenv("GOOGLE_API_KEY")
+    api_key = get_api_key()
 
     if not api_key:
-        raise ValueError(
-            "Gemini API key not found. Check your .env file."
-        )
+        raise ValueError("Gemini API key not found.")
 
     model = ChatGoogleGenerativeAI(
         model=MODEL_NAME,
@@ -165,15 +169,12 @@ def get_chat_model():
     return model
 
 
-
 def answer_question(question, vector_store, k):
 
-   
     relevant_docs = vector_store.similarity_search(
         question,
         k=k
     )
-
     
     context = "\n\n".join(
         doc.page_content for doc in relevant_docs
