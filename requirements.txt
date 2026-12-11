@@ -8,3 +8,4 @@ langchain-text-splitters
 huggingface_hub
 sentence-transformers
 faiss-cpu
+langchain-google-genai
