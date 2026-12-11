@@ -2,6 +2,9 @@
 import os
 import re
 from urllib.parse import urlparse, parse_qs
+import requests
+import time
+
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -96,25 +99,123 @@ def extract_video_id(url):
     return video_id if re.fullmatch(id_pattern, video_id) else None
 
 
+
+def get_secret(key):
+    try:
+        value = st.secrets.get(key)
+    except Exception:
+        value = None
+
+    return value or os.getenv(key)
+
+
 @st.cache_data(show_spinner=False)
 def fetch_transcript(video_id):
 
-    youtube = YouTubeTranscriptApi()
-
+    # First try the original YouTube Transcript API
     try:
-        transcript = youtube.fetch(
-            video_id,
-            languages=["en", "en-US", "en-GB"]
+        youtube = YouTubeTranscriptApi()
+
+        try:
+            transcript = youtube.fetch(
+                video_id,
+                languages=["en", "en-US", "en-GB"]
+            )
+
+        except NoTranscriptFound:
+            transcript_list = youtube.list(video_id)
+            transcript = next(iter(transcript_list)).fetch()
+
+        return " ".join(
+            segment.text for segment in transcript.snippets
         )
 
-    except NoTranscriptFound:
-       
-        transcript_list = youtube.list(video_id)
-        transcript = next(iter(transcript_list)).fetch()
+    except Exception as primary_error:
 
-    return " ".join(
-        segment.text for segment in transcript.snippets
-    )
+        # Fallback to Supadata
+        api_key = get_secret("SUPADATA_API_KEY")
+
+        if not api_key:
+            raise RuntimeError(
+                "YouTube transcript retrieval failed. "
+                "Please configure SUPADATA_API_KEY in Streamlit Secrets."
+            ) from primary_error
+
+        url = f"https://www.youtube.com/watch?v={video_id}"
+
+        headers = {
+            "x-api-key": api_key
+        }
+
+        params = {
+            "url": url,
+            "lang": "en",
+            "text": "true",
+            "mode": "auto"
+        }
+
+        response = requests.get(
+            "https://api.supadata.ai/v1/transcript",
+            headers=headers,
+            params=params,
+            timeout=60
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+        # Handle asynchronous transcript processing
+        if response.status_code == 202:
+
+            job_id = data.get("jobId")
+
+            if not job_id:
+                raise RuntimeError(
+                    "Supadata did not return a transcript job ID."
+                )
+
+            for _ in range(40):
+
+                time.sleep(3)
+
+                job_response = requests.get(
+                    f"https://api.supadata.ai/v1/transcript/{job_id}",
+                    headers=headers,
+                    timeout=30
+                )
+
+                job_response.raise_for_status()
+
+                data = job_response.json()
+
+                if data.get("status") == "completed":
+                    break
+
+                if data.get("status") == "failed":
+                    raise RuntimeError(
+                        f"Supadata transcript failed: {data.get('error')}"
+                    )
+
+            else:
+                raise TimeoutError(
+                    "Transcript processing took too long."
+                )
+
+        transcript_text = data.get("content", "")
+
+        if isinstance(transcript_text, list):
+            transcript_text = " ".join(
+                segment.get("text", "")
+                for segment in transcript_text
+            )
+
+        if not transcript_text:
+            raise RuntimeError(
+                "Supadata returned an empty transcript."
+            )
+
+        return transcript_text
 
 
 @st.cache_resource(show_spinner=False)
